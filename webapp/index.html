@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Планер</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --bg2: var(--tg-theme-secondary-bg-color, #f2f2f7);
+    --text: var(--tg-theme-text-color, #000);
+    --hint: var(--tg-theme-hint-color, #8e8e93);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --green: #34c759; --red: #ff3b30; --grey: rgba(142,142,147,.25);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif;
+         background: var(--bg2); color: var(--text); font-size: 15px; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg2); padding: 10px 12px 6px; }
+  .tabs { display: flex; gap: 4px; background: var(--grey); border-radius: 10px; padding: 3px; }
+  .tabs button { flex: 1; border: 0; background: transparent; color: var(--text); padding: 8px 4px;
+                 border-radius: 8px; font-size: 14px; font-weight: 500; }
+  .tabs button.active { background: var(--bg); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  main { padding: 6px 12px 24px; }
+  .card { background: var(--bg); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .card h3 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; }
+  .card h3 small { color: var(--hint); font-weight: 400; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--grey); }
+  .row:first-of-type { border-top: 0; }
+  .row .t { color: var(--hint); font-variant-numeric: tabular-nums; min-width: 46px; font-size: 13px; }
+  .row .title { flex: 1; word-break: break-word; }
+  .row.done .title { text-decoration: line-through; color: var(--hint); }
+  .check { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--hint); flex-shrink: 0;
+           display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; }
+  .done .check { background: var(--green); border-color: var(--green); }
+  .del { border: 0; background: none; color: var(--hint); font-size: 18px; padding: 0 4px; }
+  .empty { color: var(--hint); font-size: 13px; padding: 4px 0; }
+  .days7 { display: flex; gap: 6px; margin: 8px 0; }
+  .day { flex: 1; text-align: center; font-size: 11px; color: var(--hint); }
+  .day .sq { height: 28px; border-radius: 7px; margin-bottom: 3px; background: var(--grey); }
+  .sq.done { background: var(--green); } .sq.miss { background: var(--red); }
+  .sq.pending { background: transparent; border: 2px dashed var(--hint); }
+  .heat { display: grid; grid-template-columns: repeat(15, 1fr); gap: 3px; margin-top: 6px; }
+  .heat .sq { aspect-ratio: 1; border-radius: 3px; background: var(--grey); }
+  .stats { display: flex; gap: 14px; font-size: 13px; color: var(--hint); margin-top: 8px; }
+  .stats b { color: var(--text); }
+  .btn { width: 100%; border: 0; border-radius: 10px; padding: 11px; background: var(--accent);
+         color: var(--accent-text); font-size: 15px; font-weight: 500; }
+  .btn.small { width: auto; padding: 6px 12px; font-size: 13px; }
+  form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  form input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--grey);
+               background: var(--bg2); color: var(--text); font-size: 15px; }
+  form .full { grid-column: 1 / -1; }
+  .progress { height: 6px; background: var(--grey); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+  .progress div { height: 100%; background: var(--green); }
+  .sub { font-size: 12px; color: var(--hint); }
+  #error { color: var(--red); padding: 16px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs">
+    <button data-tab="schedule" class="active">🗓 Расписание</button>
+    <button data-tab="habits">🔥 Привычки</button>
+    <button data-tab="tasks">📋 Задачи</button>
+  </div>
+</header>
+<main id="app"><div class="empty" style="text-align:center;padding:30px">Загрузка…</div></main>
+
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
+
+const WD = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
+let state = null;
+let tab = "schedule";
+let showForm = false;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const haptic = () => tg?.HapticFeedback?.impactOccurred("light");
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": tg?.initData || "" },
+  });
+  if (r.status === 401) throw new Error("Откройте приложение из Telegram-бота (/app).");
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error || data.status || r.status), { status: r.status, data });
+  return data;
+}
+
+async function load() {
+  try {
+    state = await api("/api/overview?days=7");
+    render();
+  } catch (e) {
+    document.getElementById("app").innerHTML = `<div id="error">${esc(e.message)}</div>`;
+  }
+}
+
+function renderSchedule() {
+  const today = state.today;
+  let html = `<div class="card">
+    ${showForm ? `
+      <form id="addForm">
+        <input class="full" name="title" placeholder="Что нужно сделать?" maxlength="200" required>
+        <input type="date" name="day" value="${today}" min="${today}" required>
+        <input type="time" name="time">
+        <button class="btn full" type="submit">Добавить</button>
+      </form>` : `<button class="btn" id="openForm">➕ Новое дело</button>`}
+  </div>`;
+  for (const d of state.schedule) {
+    html += `<div class="card"><h3>${esc(d.label)}<small>${d.items.length || ""}</small></h3>`;
+    if (!d.items.length) html += `<div class="empty">Свободно</div>`;
+    for (const it of d.items) {
+      html += `<div class="row ${it.done ? "done" : ""}">
+        <div class="check" data-act="sched" data-id="${it.id}">${it.done ? "✓" : ""}</div>
+        <div class="t">${esc(it.time || "весь день")}</div>
+        <div class="title">${esc(it.title)}</div>
+        <button class="del" data-act="sched-del" data-id="${it.id}">×</button>
+      </div>`;
+    }
+    html += `</div>`;
+  }
+  return html;
+}
+
+function renderHabits() {
+  if (!state.habits.length) return `<div class="card empty">Привычек нет. Добавьте в боте: /habit</div>`;
+  return state.habits.map(h => {
+    const last7 = h.days.slice(-7);
+    const todayStatus = last7[6].status;
+    return `<div class="card">
+      <h3>${esc(h.name)}
+        <button class="btn small" data-act="habit" data-id="${h.id}">${todayStatus === "done" ? "✓ Сегодня" : "Отметить"}</button>
+      </h3>
+      <div class="days7">${last7.map(d => {
+        const wd = WD[(new Date(d.day + "T00:00:00").getDay() + 6) % 7];
+        return `<div class="day"><div class="sq ${d.status}"></div>${wd}</div>`;
+      }).join("")}</div>
+      <div class="sub">Последние 30 дней</div>
+      <div class="heat">${h.days.map(d => `<div class="sq ${d.status === "pending" ? "" : d.status}" title="${d.day}"></div>`).join("")}</div>
+      <div class="stats">
+        <span>🔥 Серия <b>${h.streak}</b></span>
+        <span>🏆 Рекорд <b>${h.best}</b></span>
+        <span>✅ <b>${h.done}/${h.possible}</b></span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderTasks() {
+  if (!state.tasks.length) return `<div class="card empty">На сегодня задач нет. Добавьте в боте: /add</div>`;
+  const done = state.tasks.filter(t => t.done).length;
+  const pct = Math.round(done / state.tasks.length * 100);
+  return `<div class="card">
+    <h3>Задачи на сегодня<small>${done}/${state.tasks.length}</small></h3>
+    <div class="progress"><div style="width:${pct}%"></div></div>
+    ${state.tasks.map(t => `<div class="row ${t.done ? "done" : ""}">
+      <div class="check" data-act="task" data-id="${t.id}" data-sub="${t.sub_total}">${t.done ? "✓" : ""}</div>
+      <div class="title">${esc(t.title)}
+        ${t.sub_total ? `<div class="sub">Подзадачи: ${t.sub_done}/${t.sub_total}</div>` : ""}
+      </div>
+    </div>`).join("")}
+  </div>`;
+}
+
+function render() {
+  const app = document.getElementById("app");
+  app.innerHTML = tab === "schedule" ? renderSchedule() : tab === "habits" ? renderHabits() : renderTasks();
+  document.getElementById("openForm")?.addEventListener("click", () => { showForm = true; render(); });
+  document.getElementById("addForm")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api("/api/schedule", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
+      haptic(); showForm = false; await load();
+    } catch (err) { tg?.showAlert?.("Не удалось добавить: " + err.message); }
+  });
+}
+
+document.getElementById("app").addEventListener("click", async e => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const id = el.dataset.id;
+  try {
+    if (el.dataset.act === "sched") await api(`/api/schedule/${id}/toggle`, { method: "POST" });
+    if (el.dataset.act === "habit") await api(`/api/habits/${id}/toggle`, { method: "POST" });
+    if (el.dataset.act === "task") {
+      if (+el.dataset.sub) { tg?.showAlert?.("У задачи есть подзадачи — отмечайте их в боте (/tasks)."); return; }
+      await api(`/api/tasks/${id}/toggle`, { method: "POST" });
+    }
+    if (el.dataset.act === "sched-del") {
+      const ok = await new Promise(res => tg?.showConfirm ? tg.showConfirm("Удалить дело?", res) : res(confirm("Удалить дело?")));
+      if (!ok) return;
+      await api(`/api/schedule/${id}`, { method: "DELETE" });
+    }
+    haptic();
+    await load();
+  } catch (err) { tg?.showAlert?.(err.message); }
+});
+
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("active", x === b));
+  tab = b.dataset.tab; showForm = false;
+  if (state) render();
+}));
+
+load();
+</script>
+</body>
+</html>
