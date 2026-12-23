@@ -15,3 +15,7 @@ class AddSubtask(StatesGroup):
 
 class AddSchedule(StatesGroup):
     waiting_text = State()
+
+
+class AiSplitTask(StatesGroup):
+    confirming = State()

@@ -3,13 +3,12 @@ from datetime import date, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from callbacks import CommonCb, ScheduleCb, StreakCb
-from config import today
+from config import SAFE_MESSAGE_LEN, today
 from db import fetch_habit_marks_range, fetch_schedule
 from planning import WEEKDAYS_SHORT, compute_habit_stats, day_label
-from utils import edit_or_send, esc
+from utils import edit_or_send, esc, join_lines_safely
 
 STATUS_EMOJI = {"done": "🟩", "miss": "🟥", "pending": "⬜", "na": "▫️"}
-MAX_TEXT = 3800
 
 
 def _close_btn() -> InlineKeyboardButton:
@@ -43,14 +42,10 @@ async def render_streaks(message: Message, user_id: int, edit: bool = False) -> 
     kb_rows = []
     for habit_id, name, s in stats:
         last7 = "".join(STATUS_EMOJI[d["status"]] for d in s["days"][-7:])
-        block = (
+        lines.append(
             f"<b>{esc(name)}</b>\n{last7}\n"
             f"🔥 серия: {s['streak']} дн. · рекорд: {s['best']} · месяц: {s['done']}/{s['possible']}\n"
         )
-        if len("\n".join(lines)) + len(block) > MAX_TEXT:
-            lines.append("<i>…остальные привычки — в мини-приложении</i>")
-            break
-        lines.append(block)
         if len(kb_rows) < 30:
             kb_rows.append([
                 InlineKeyboardButton(
@@ -63,7 +58,8 @@ async def render_streaks(message: Message, user_id: int, edit: bool = False) -> 
         InlineKeyboardButton(text="🔄 Обновить", callback_data=StreakCb(action="list").pack()),
         _close_btn(),
     ])
-    await edit_or_send(message, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows), edit)
+    text = join_lines_safely(lines, max_len=SAFE_MESSAGE_LEN, ellipsis="<i>…остальные привычки — в мини-приложении</i>")
+    await edit_or_send(message, text, InlineKeyboardMarkup(inline_keyboard=kb_rows), edit)
 
 
 async def render_habit_month(message: Message, user_id: int, habit_id: int, edit: bool = True) -> None:
@@ -146,9 +142,7 @@ async def render_schedule(
                     )
                 ])
 
-    text = "\n".join(lines)
-    if len(text) > MAX_TEXT:
-        text = text[:MAX_TEXT] + "\n<i>…</i>"
+    text = join_lines_safely(lines, max_len=SAFE_MESSAGE_LEN)
 
     kb_rows.append([
         InlineKeyboardButton(text="◀️", callback_data=ScheduleCb(action="week", offset=offset - 1, delete_mode=dm).pack()),

@@ -20,6 +20,7 @@ from config import (
 )
 from db import init_db
 from handlers import setup_routers
+from middlewares import AccessAndRateLimitMiddleware
 from tunnel import TunnelManager
 from webapp import create_web_app
 
@@ -35,6 +36,9 @@ def create_bot(token: str | None = None) -> Bot:
 
 def create_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
+    guard = AccessAndRateLimitMiddleware()
+    dp.message.outer_middleware(guard)
+    dp.callback_query.outer_middleware(guard)
     dp.include_router(setup_routers())
     return dp
 

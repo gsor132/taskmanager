@@ -5,10 +5,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from callbacks import HabitCb, HabitListCb
-from config import MAX_BATCH_ITEMS, today
-from db import create_habits_batch, delete_habit, toggle_habit_mark
+from config import MAX_BATCH_ITEMS, MAX_HABITS_PER_USER, SAFE_MESSAGE_LEN, today
+from db import count_user_entities, create_habits_batch, delete_habit, toggle_habit_mark
 from states import AddHabit
-from utils import esc, parse_items
+from utils import esc, join_lines_safely, parse_items
 from views import render_habits_list
 
 router = Router(name="habits")
@@ -23,9 +23,16 @@ async def add_habits_from_text(message: Message, text: str) -> None:
         await message.answer("Не получилось распознать привычки. Проверьте формат.")
         return
 
+    counts = await count_user_entities(message.from_user.id, today())
+    remaining = max(0, MAX_HABITS_PER_USER - counts["habits_total"])
+    if remaining == 0:
+        await message.answer(f"⚠️ Достигнут лимит привычек ({MAX_HABITS_PER_USER}).")
+        return
+
     truncated = False
-    if len(items) > MAX_BATCH_ITEMS:
-        items = items[:MAX_BATCH_ITEMS]
+    max_add = min(MAX_BATCH_ITEMS, remaining)
+    if len(items) > max_add:
+        items = items[:max_add]
         truncated = True
 
     await create_habits_batch(message.from_user.id, items)
@@ -34,12 +41,15 @@ async def add_habits_from_text(message: Message, text: str) -> None:
     lines = [f"{i}. {esc(name)}" for i, name in enumerate(items[:preview_limit], 1)]
     if len(items) > preview_limit:
         lines.append(f"<i>…и ещё {len(items) - preview_limit} привычек</i>")
-    if truncated:
-        lines.append(
-            f"\n⚠️ <i>За один раз можно добавить не более {MAX_BATCH_ITEMS} привычек.</i>"
-        )
+    footer = (
+        f"⚠️ <i>Добавлено не более {max_add} привычек (общий лимит: {MAX_HABITS_PER_USER}).</i>"
+        if truncated
+        else ""
+    )
 
-    await message.answer("🔥 Добавлено:\n" + "\n".join(lines))
+    await message.answer(
+        join_lines_safely(lines, header="🔥 Добавлено:", footer=footer, max_len=SAFE_MESSAGE_LEN)
+    )
 
 
 @router.message(Command("habit"))

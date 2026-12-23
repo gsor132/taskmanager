@@ -42,5 +42,15 @@ class ScheduleCb(CallbackData, prefix="sc"):
     delete_mode: int = 0
 
 
+class AiSplitCb(CallbackData, prefix="ais"):
+    action: str  # apply, regen, cancel
+    task_id: int
+
+
+class VoiceUndoCb(CallbackData, prefix="vu"):
+    kind: str  # task, sched
+    ids: str
+
+
 class CommonCb(CallbackData, prefix="c"):
     action: str  # close

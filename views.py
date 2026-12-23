@@ -239,6 +239,16 @@ async def build_task_card(
                     ).pack(),
                 ),
                 InlineKeyboardButton(
+                    text="✨ Разбить ИИ",
+                    callback_data=TaskCb(
+                        action="ai_split", task_id=task_id, page=sub_page
+                    ).pack(),
+                ),
+            ]
+        )
+        kb_rows.append(
+            [
+                InlineKeyboardButton(
                     text="✔️ Готово" if delete_sub_mode else "✂️ Удалить подзадачу",
                     callback_data=TaskCb(
                         action="open" if delete_sub_mode else "sub_del_mode",
@@ -286,7 +296,11 @@ async def build_task_card(
                 InlineKeyboardButton(
                     text="➕ Добавить подзадачу",
                     callback_data=TaskCb(action="sub_add", task_id=task_id).pack(),
-                )
+                ),
+                InlineKeyboardButton(
+                    text="✨ Разбить ИИ",
+                    callback_data=TaskCb(action="ai_split", task_id=task_id).pack(),
+                ),
             ]
         )
 

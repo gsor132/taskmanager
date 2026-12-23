@@ -13,11 +13,11 @@ from aiogram.types import (
 )
 
 from callbacks import ScheduleCb, StreakCb
-from config import MAX_BATCH_ITEMS, get_webapp_url, today
-from db import add_schedule_items, delete_schedule_item, toggle_schedule_item
+from config import MAX_BATCH_ITEMS, MAX_SCHEDULE_ITEMS, SAFE_MESSAGE_LEN, get_webapp_url, today
+from db import add_schedule_items, count_user_entities, delete_schedule_item, toggle_schedule_item
 from planning import parse_schedule_payload
 from states import AddSchedule
-from utils import esc
+from utils import esc, is_day_in_range, join_lines_safely
 from views_planner import render_habit_month, render_schedule, render_streaks
 
 router = Router(name="planner")
@@ -35,22 +35,42 @@ PLAN_HELP = (
 
 
 async def add_schedule_from_text(msg: Message, text: str) -> bool:
-    items, errors = parse_schedule_payload(text, date.fromisoformat(today()))
+    today_date = date.fromisoformat(today())
+    items, errors = parse_schedule_payload(text, today_date)
     if not items:
         await msg.answer("Не получилось распознать дела.\n\n" + PLAN_HELP)
         return False
 
-    items = items[:MAX_BATCH_ITEMS]
-    await add_schedule_items(msg.from_user.id, items)
+    valid_items = []
+    for d, t_str, title in items:
+        if is_day_in_range(date.fromisoformat(d), today_date, past_days=1, future_days=730):
+            valid_items.append((d, t_str, title))
+        else:
+            errors.append(f"{d} {title} (вне диапазона дат)")
+
+    if not valid_items:
+        await msg.answer("Не получилось распознать дела (даты вне допустимого диапазона).")
+        return False
+
+    counts = await count_user_entities(msg.from_user.id, today_date.isoformat())
+    remaining = max(0, MAX_SCHEDULE_ITEMS - counts["schedule_total"])
+    if remaining == 0:
+        await msg.answer(f"⚠️ Достигнут лимит записей в расписании ({MAX_SCHEDULE_ITEMS}).")
+        return False
+
+    valid_items = valid_items[: min(MAX_BATCH_ITEMS, remaining)]
+    await add_schedule_items(msg.from_user.id, valid_items)
 
     lines = [
         f"• {date.fromisoformat(d):%d.%m} <code>{t or 'весь день'}</code> {esc(title)}"
-        for d, t, title in items[:25]
+        for d, t, title in valid_items[:25]
     ]
-    reply = "✅ В расписание добавлено:\n" + "\n".join(lines)
+    footer = ""
     if errors:
-        reply += "\n\n⚠️ Не распознано:\n" + "\n".join(f"• {esc(e[:80])}" for e in errors[:10])
-    await msg.answer(reply)
+        footer = "⚠️ Не распознано:\n" + "\n".join(f"• {esc(e[:80])}" for e in errors[:10])
+    await msg.answer(
+        join_lines_safely(lines, header="✅ В расписание добавлено:", footer=footer, max_len=SAFE_MESSAGE_LEN)
+    )
     return True
 
 

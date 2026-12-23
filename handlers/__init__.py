@@ -4,6 +4,7 @@ from handlers.common import router as common_router
 from handlers.habits import router as habits_router
 from handlers.planner import router as planner_router
 from handlers.tasks import router as tasks_router
+from handlers.voice import router as voice_router
 
 
 def setup_routers() -> Router:
@@ -13,4 +14,5 @@ def setup_routers() -> Router:
     root.include_router(planner_router)
     root.include_router(tasks_router)
     root.include_router(habits_router)
+    root.include_router(voice_router)
     return root

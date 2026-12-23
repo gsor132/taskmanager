@@ -11,6 +11,7 @@ async def get_db(db_path: str | None = None) -> AsyncIterator[aiosqlite.Connecti
     path = db_path or DB_PATH
     async with aiosqlite.connect(path) as db:
         await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute("PRAGMA busy_timeout = 5000")
         yield db
 
 
@@ -72,6 +73,17 @@ async def init_db(db_path: str | None = None) -> None:
                 time TEXT,
                 title TEXT NOT NULL,
                 done INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
             )
             """
         )
@@ -595,3 +607,130 @@ async def delete_schedule_item(
         )
         await db.commit()
         return cur.rowcount > 0
+
+
+async def create_tasks_batch_returning_ids(
+    user_id: int,
+    day: str,
+    items: list[tuple[str, list[str]]],
+    db_path: str | None = None,
+) -> list[int]:
+    ids: list[int] = []
+    async with get_db(db_path) as db:
+        for title, subtasks in items:
+            cur = await db.execute(
+                "INSERT INTO tasks (user_id, day, title) VALUES (?, ?, ?)",
+                (user_id, day, title),
+            )
+            task_id = cur.lastrowid
+            ids.append(task_id)
+            if subtasks:
+                await db.executemany(
+                    "INSERT INTO subtasks (task_id, title) VALUES (?, ?)",
+                    [(task_id, sub) for sub in subtasks],
+                )
+        await db.commit()
+    return ids
+
+
+async def delete_tasks_by_ids(
+    user_id: int,
+    task_ids: list[int],
+    db_path: str | None = None,
+) -> int:
+    if not task_ids:
+        return 0
+    placeholders = ",".join(["?"] * len(task_ids))
+    async with get_db(db_path) as db:
+        async with db.execute(
+            f"SELECT id FROM tasks WHERE user_id=? AND id IN ({placeholders})",
+            [user_id, *task_ids],
+        ) as cur:
+            owned_ids = [row[0] for row in await cur.fetchall()]
+        if not owned_ids:
+            return 0
+        owned_ph = ",".join(["?"] * len(owned_ids))
+        await db.execute(f"DELETE FROM subtasks WHERE task_id IN ({owned_ph})", owned_ids)
+        cur = await db.execute(
+            f"DELETE FROM tasks WHERE user_id=? AND id IN ({owned_ph})",
+            [user_id, *owned_ids],
+        )
+        await db.commit()
+        return cur.rowcount
+
+
+async def delete_schedule_by_ids(
+    user_id: int,
+    item_ids: list[int],
+    db_path: str | None = None,
+) -> int:
+    if not item_ids:
+        return 0
+    placeholders = ",".join(["?"] * len(item_ids))
+    async with get_db(db_path) as db:
+        cur = await db.execute(
+            f"DELETE FROM schedule WHERE user_id=? AND id IN ({placeholders})",
+            [user_id, *item_ids],
+        )
+        await db.commit()
+        return cur.rowcount
+
+
+# ---------- Квоты ИИ и лимиты записей ----------
+
+async def consume_ai_quota(
+    user_id: int,
+    day: str,
+    daily_limit: int,
+    db_path: str | None = None,
+) -> bool:
+    """
+    Атомарно увеличивает счётчик AI-запросов пользователя за день.
+    Возвращает False, если дневной лимит исчерпан.
+    """
+    if daily_limit <= 0:
+        return True
+    async with get_db(db_path) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO ai_usage (user_id, day, count) VALUES (?, ?, 0)",
+            (user_id, day),
+        )
+        cur = await db.execute(
+            "UPDATE ai_usage SET count = count + 1 WHERE user_id=? AND day=? AND count < ?",
+            (user_id, day, daily_limit),
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def count_user_entities(
+    user_id: int,
+    day: str,
+    db_path: str | None = None,
+) -> dict[str, int]:
+    async with get_db(db_path) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM tasks WHERE user_id=? AND day=?", (user_id, day)
+        ) as cur:
+            tasks_today = (await cur.fetchone())[0]
+        async with db.execute(
+            "SELECT COUNT(*) FROM habits WHERE user_id=?", (user_id,)
+        ) as cur:
+            habits_total = (await cur.fetchone())[0]
+        async with db.execute(
+            "SELECT COUNT(*) FROM schedule WHERE user_id=?", (user_id,)
+        ) as cur:
+            schedule_total = (await cur.fetchone())[0]
+    return {
+        "tasks_today": tasks_today,
+        "habits_total": habits_total,
+        "schedule_total": schedule_total,
+    }
+
+
+async def count_subtasks(task_id: int, db_path: str | None = None) -> int:
+    async with get_db(db_path) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM subtasks WHERE task_id=?", (task_id,)
+        ) as cur:
+            return (await cur.fetchone())[0]

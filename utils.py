@@ -120,3 +120,52 @@ async def edit_or_send(
 
         logger.warning("TelegramBadRequest in edit_or_send (edit=%s): %s", edit, exc)
         raise
+
+
+def utf16_len(text: str) -> int:
+    """Длина строки в единицах UTF-16 (именно так её считает Telegram Bot API)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def join_lines_safely(
+    lines: list[str],
+    header: str = "",
+    footer: str = "",
+    max_len: int = 3800,
+    ellipsis: str = "<i>…(список сокращён)</i>",
+) -> str:
+    """
+    Собирает сообщение из готовых HTML-строк, не разрезая ни одну строку/тег,
+    и гарантирует, что итоговая длина в UTF-16 не превысит max_len.
+    """
+    reserve = (utf16_len(header) + 1 if header else 0) + (utf16_len(footer) + 1 if footer else 0)
+    ellipsis_cost = utf16_len(ellipsis) + 1
+    budget = max(0, max_len - reserve)
+
+    chosen: list[str] = []
+    used = 0
+    truncated = False
+
+    for line in lines:
+        cost = utf16_len(line) + (1 if chosen else 0)
+        if used + cost > budget:
+            truncated = True
+            break
+        chosen.append(line)
+        used += cost
+
+    if truncated:
+        while chosen and used + ellipsis_cost > budget:
+            removed = chosen.pop()
+            used -= utf16_len(removed) + (1 if chosen else 0)
+        if utf16_len(ellipsis) <= budget:
+            chosen.append(ellipsis)
+
+    parts = [p for p in (header, "\n".join(chosen), footer) if p]
+    return "\n".join(parts)
+
+
+def is_day_in_range(target, base, past_days: int = 365, future_days: int = 730) -> bool:
+    """Проверяет, что дата находится в разумном диапазоне относительно base."""
+    delta = (target - base).days
+    return -past_days <= delta <= future_days

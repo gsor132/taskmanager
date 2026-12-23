@@ -12,6 +12,7 @@ from aiohttp import web
 import db
 from config import MAX_ITEM_LENGTH, today
 from planning import compute_habit_stats, day_label
+from utils import is_day_in_range
 
 STATIC_DIR = Path(__file__).parent / "webapp"
 BOT_TOKEN_KEY = web.AppKey("bot_token", str)
@@ -38,7 +39,10 @@ def validate_init_data(init_data: str, bot_token: str, max_age: int = INIT_DATA_
         user = json.loads(pairs.get("user", "null"))
     except (ValueError, json.JSONDecodeError):
         return None
-    if max_age and time.time() - auth_date > max_age:
+    now = time.time()
+    if auth_date > now + 300:
+        return None
+    if max_age and now - auth_date > max_age:
         return None
     if not isinstance(user, dict) or "id" not in user:
         return None
@@ -91,9 +95,17 @@ async def auth_middleware(request: web.Request, handler):
             request.app[BOT_TOKEN_KEY],
         )
         if not user:
-            return web.json_response({"error": "unauthorized"}, status=401)
+            resp = web.json_response({"error": "unauthorized"}, status=401)
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         request["user_id"] = int(user["id"])
-    return await handler(request)
+    resp = await handler(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 async def index(_: web.Request) -> web.FileResponse:
@@ -132,7 +144,10 @@ async def api_delete_schedule(request: web.Request) -> web.Response:
 async def api_add_schedule(request: web.Request) -> web.Response:
     try:
         body = await request.json()
-        day = date.fromisoformat(str(body.get("day", ""))).isoformat()
+        parsed_day = date.fromisoformat(str(body.get("day", "")))
+        if not is_day_in_range(parsed_day, date.fromisoformat(today()), past_days=1, future_days=730):
+            raise ValueError
+        day = parsed_day.isoformat()
         title = str(body.get("title", "")).strip()[:MAX_ITEM_LENGTH]
         time_str = (body.get("time") or "").strip() or None
         if time_str:
@@ -150,7 +165,7 @@ async def api_add_schedule(request: web.Request) -> web.Response:
 
 
 def create_web_app(bot_token: str) -> web.Application:
-    app = web.Application(middlewares=[auth_middleware])
+    app = web.Application(middlewares=[auth_middleware], client_max_size=64 * 1024)
     app[BOT_TOKEN_KEY] = bot_token
     app.router.add_get("/", index)
     app.router.add_get("/api/overview", api_overview)
